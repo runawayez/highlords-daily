@@ -120,12 +120,27 @@ export function articleSimilarity(a = {}, b = {}) {
     a.language || config.language,
     b.language || config.language,
   );
+  // A generated headline can drift from the source (2026-12-09: a Cosan/Rumo
+  // story got a tax-reform headline and was published twice). The source
+  // titles still describe the same event.
+  const originalA = a.originalTitle || a.title || "";
+  const originalB = b.originalTitle || b.title || "";
+  const originalScore =
+    originalA && originalB && (originalA !== titleA || originalB !== titleB)
+      ? overlapScore(
+          originalA,
+          originalB,
+          a.language || config.language,
+          b.language || config.language,
+        )
+      : 0;
   const fingerprintScore = overlapScore(
     storyFingerprint(a),
     storyFingerprint(b),
   );
   return Math.max(
     titleScore,
+    originalScore,
     fingerprintScore,
     sourceRelation === "same" ? 0.94 : 0,
   );

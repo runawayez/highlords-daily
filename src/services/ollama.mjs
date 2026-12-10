@@ -7,6 +7,10 @@ import {
 import { editorialFamily } from "../editorial/balance.mjs";
 import { detectScoreScale } from "../editorial/score-scale.mjs";
 import {
+  copyMatchesArticle,
+  sharedTokens,
+} from "../editorial/answer-alignment.mjs";
+import {
   hasSportsEvidence,
   isSportsCategory,
 } from "../editorial/sports-evidence.mjs";
@@ -206,6 +210,18 @@ function textField(row, names, fallback = "") {
   return fallback;
 }
 
+// Placeholders copied from the prompt example are not an answer; an equal
+// topicKey would merge unrelated stories in deduplication.
+const PROMPT_EXAMPLE_VALUES = new Set([
+  "assunto-central",
+  "assunto central",
+  "tag",
+]);
+function withoutPromptExample(value) {
+  const text = String(value || "").trim();
+  return PROMPT_EXAMPLE_VALUES.has(text.toLowerCase()) ? "" : text;
+}
+
 function tagsField(row) {
   const value =
     row?.tags ?? row?.keywords ?? row?.palavrasChave ?? row?.palavras_chave;
@@ -277,6 +293,80 @@ function payloadForBatch(batch) {
   );
 }
 
+function rowLocalId(row) {
+  return normalizeId(
+    row?.id ??
+      row?.articleId ??
+      row?.article_id ??
+      row?.noticiaId ??
+      row?.noticia_id,
+  );
+}
+
+// Everything the model wrote about the story itself: the only evidence of
+// which story a row really describes.
+function answerText(row) {
+  return [
+    textField(row, ["headline", "title", "titulo", "manchete"]),
+    textField(row, ["summary", "resumo", "description", "descricao"]),
+    textField(row, ["topicKey", "topic_key", "assunto", "storyKey"]),
+    tagsField(row).join(" "),
+  ]
+    .join(" ")
+    .replace(/[-_]+/g, " ")
+    .trim();
+}
+
+// qwen3:4b skips an item and shifts every following answer by one id
+// (reproduced on 2026-12-09 with the real model). Rows whose text matches the
+// declared story keep their id; the others move to the only story in the batch
+// they clearly describe, or are dropped (resolvedId null) for the retry.
+export function resolveRowIds(rows, batch, outputLanguage = config.language) {
+  const entries = rows.map((row) => {
+    const localId = rowLocalId(row);
+    const declared = batch[localId - 1];
+    const text = answerText(row);
+    const scores = batch.map((article, index) => ({
+      id: index + 1,
+      shared: sharedTokens(text, article).length,
+    }));
+    const ranked = [...scores].sort((x, y) => y.shared - x.shared);
+    const [best, second] = ranked;
+    const declaredShared = scores[localId - 1]?.shared || 0;
+    // The row clearly describes another story: at least two words with it,
+    // more than with any other story, and two more than with the declared
+    // one (a shared "trailer" does not keep a Nicolas Cage answer on another
+    // trailer story).
+    const elsewhere =
+      declared &&
+      best &&
+      best.id !== localId &&
+      best.shared >= 2 &&
+      best.shared > (second?.shared || 0) &&
+      best.shared >= declaredShared + 2
+        ? best.id
+        : null;
+    const aligned =
+      !declared ||
+      (!elsewhere &&
+        copyMatchesArticle(declared, text, outputLanguage).aligned);
+    return { row, localId, aligned, elsewhere, resolvedId: localId };
+  });
+  const claimed = new Set(
+    entries
+      .filter((entry) => entry.aligned && batch[entry.localId - 1])
+      .map((entry) => entry.localId),
+  );
+  for (const entry of entries) {
+    if (entry.aligned) continue;
+    if (entry.elsewhere && !claimed.has(entry.elsewhere)) {
+      claimed.add(entry.elsewhere);
+      entry.resolvedId = entry.elsewhere;
+    } else entry.resolvedId = null;
+  }
+  return entries;
+}
+
 export function parseBatch(parsed, batch) {
   const rows = rowsFrom(parsed);
   const byLocalId = new Map(
@@ -290,22 +380,35 @@ export function parseBatch(parsed, batch) {
   let invalidCategory = 0;
   let strictMismatch = 0;
   let belowScore = 0;
+  let mismatched = 0;
   // 10 when the model answered the whole batch on a 0-1 scale.
   const scoreScale = detectScoreScale(rows);
   if (scoreScale !== 1) count("analysisScoreRescaledBatches");
 
-  for (const row of rows) {
-    const localId = normalizeId(
-      row?.id ??
-        row?.articleId ??
-        row?.article_id ??
-        row?.noticiaId ??
-        row?.noticia_id,
-    );
-    const article = byLocalId.get(localId);
-    if (!article) {
+  const resolvedRows = resolveRowIds(rows, batch);
+  for (const { row, localId: declaredId, resolvedId } of resolvedRows) {
+    if (!byLocalId.has(declaredId)) {
       invalidId += 1;
       continue;
+    }
+    if (resolvedId == null) {
+      // The answer talks about a story that is not in this batch (or repeats
+      // one generic answer for several ids): drop it, the retry recovers it.
+      mismatched += 1;
+      count("analysisAnswerMismatch");
+      decision(byLocalId.get(declaredId), "analysis", "answer-mismatch", {
+        modelAnswer: answerText(row).slice(0, 160),
+      });
+      continue;
+    }
+    const localId = resolvedId;
+    const article = byLocalId.get(localId);
+    if (resolvedId !== declaredId) {
+      count("analysisAnswerRealigned");
+      decision(article, "analysis", "answer-realigned", {
+        declaredId,
+        resolvedId,
+      });
     }
     if (seenLocalIds.has(localId)) continue;
     seenLocalIds.add(localId);
@@ -393,11 +496,15 @@ export function parseBatch(parsed, batch) {
       score,
       ...(score !== modelScore ? { modelScoreBeforeBreaking: modelScore } : {}),
       topicKey: topicKey(
-        textField(
-          row,
-          ["topicKey", "topic_key", "assunto", "storyKey", "story_key"],
-          article.originalTitle,
-        ),
+        withoutPromptExample(
+          textField(row, [
+            "topicKey",
+            "topic_key",
+            "assunto",
+            "storyKey",
+            "story_key",
+          ]),
+        ) || article.originalTitle,
       ),
       headline: limitCopy(
         textField(
@@ -417,7 +524,7 @@ export function parseBatch(parsed, batch) {
         900,
         config.language,
       ),
-      tags: tagsField(row),
+      tags: tagsField(row).filter((tag) => withoutPromptExample(tag)),
     };
     decision(
       normalized,
@@ -446,6 +553,7 @@ export function parseBatch(parsed, batch) {
       invalidCategory,
       strictMismatch,
       belowScore,
+      mismatched,
       recovered: 0,
     },
   };
@@ -545,6 +653,9 @@ function mergeBatchResults(base, extra, batch) {
       invalidId: base.stats.invalidId + extra.stats.invalidId,
       invalidCategory: base.stats.invalidCategory + extra.stats.invalidCategory,
       strictMismatch: base.stats.strictMismatch + extra.stats.strictMismatch,
+      mismatched:
+        Number(base.stats.mismatched || 0) +
+        Number(extra.stats.mismatched || 0),
       belowScore: [...classified.values()].filter(
         (article) => Number(article.score) < config.llmMinScore,
       ).length,
@@ -584,6 +695,31 @@ async function analyzeBatch(batch) {
         result = mergeBatchResults(result, recovered, batch);
       } catch {}
     }
+  }
+
+  // A multi-publisher story whose answer never matched its own text is not
+  // dropped: it takes the source desk and the breaking score floor, with the
+  // original title, exactly as when the model answers category null.
+  const answered = new Set(result.matchedArticleIds);
+  const unanswered = batch.filter(
+    (article) => !answered.has(article.id) && isBreaking(article),
+  );
+  if (unanswered.length) {
+    const fallback = parseBatch(
+      {
+        items: unanswered.map((_, index) => ({
+          id: index + 1,
+          category: null,
+          score: 0,
+        })),
+      },
+      unanswered,
+    );
+    for (const article of fallback.classified)
+      decision(article, "analysis", "breaking-answer-unavailable", {
+        cluster: article.breaking.id,
+      });
+    result = mergeBatchResults(result, fallback, batch);
   }
 
   return { ...result, retried, microRetried };
@@ -890,7 +1026,7 @@ export async function analyzeArticles(articles, onProgress = () => {}) {
   const pending = [];
   for (const article of articles) {
     const key = digest({
-      version: 7,
+      version: 8,
       breaking: article.breaking
         ? [article.breaking.level, article.breaking.publishers]
         : null,

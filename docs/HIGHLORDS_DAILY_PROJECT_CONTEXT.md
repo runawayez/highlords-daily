@@ -1,3 +1,5 @@
+> Atualização 5.7.2 (09/12/2026): respostas do modelo atribuídas à matéria errada são realinhadas ou descartadas na análise e ignoradas na revisão semântica; dedupe também pelos títulos originais. Consulte [Grandes notícias 5.7](BREAKING_NEWS_5_7.md#correções-572-09122026).
+
 > Atualização 5.7.0 (13/11/2026): detecção de grandes notícias por cobertura de vários veículos em várias editorias, antes da análise; categoria fora do foco é remapeada em vez de descartada; piso de nota, ranking e balanço protegem o evento; lotes de análise por editoria; `npm run editorial:why` para diagnóstico. Consulte [Grandes notícias 5.7](BREAKING_NEWS_5_7.md).
 
 > Atualização 5.6.0 (03/11/2026): equilíbrio por famílias temáticas, expansão opcional de Mundo, seleção com piso e limites por entidades/futebol/tecnologia, capa com três chamadas e serviço, notas breves, aproveitamento da última página e histórico das últimas sete edições. Consulte [Diversidade 5.6](DIVERSITY_5_6.md).
