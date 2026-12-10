@@ -264,3 +264,23 @@ test("título reescrito não esconde a mesma notícia no dedupe", () => {
     articleSimilarity(brazilJournal, exame) >= config.duplicateThreshold,
   );
 });
+
+test("topicKey parafraseado ou sem evidência não derruba a resposta da análise", () => {
+  const falha = story(
+    1,
+    "Falha em sistema operacional expõe dados de usuários",
+    "Pesquisadores encontraram uma falha que expõe dados pessoais.",
+  );
+  for (const topicKey of ["vazamento-de-dados", "fixture-1", "fixture-10"])
+    assert.equal(
+      copyMatchesArticle(falha, topicKey.replace(/-/g, " "), "pt-BR").aligned,
+      true,
+      topicKey,
+    );
+  const [entry] = resolveRowIds(
+    [{ id: 1, category: categories[0].slug, topicKey: "vazamento-de-dados" }],
+    [falha],
+    "pt-BR",
+  );
+  assert.equal(entry.resolvedId, 1);
+});

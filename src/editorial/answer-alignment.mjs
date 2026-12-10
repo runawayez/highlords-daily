@@ -96,21 +96,30 @@ function judge(answerText, article, required, comparableScripts) {
   };
 }
 
-// Generated copy in the edition language must share at least two distinctive
-// words with the source. A translated story only keeps names and numbers (in
-// Latin script), so one shared word is enough there. "und" sources are treated
-// as same-language: in practice they are local feeds without a language tag
+// Dropping an analysis answer costs a retry or the story, so the analysis
+// check is conservative: it rejects only an answer with two or more
+// distinctive non-numeric words and none of them in the source (a tax-reform headline on
+// a Cosan/Rumo story, "Nicolas Cage" tags on another trailer). A paraphrased
+// topicKey that keeps one source word passes. Cross-language copy is compared
+// on Latin-script names and numbers only. "und" sources are treated as
+// same-language: in practice they are local feeds without a language tag
 // (Exame on 2026-12-09).
 export function copyMatchesArticle(article, copyText, outputLanguage) {
   const source = baseLanguage(article?.language);
   const crossLanguage =
     source !== "und" && source !== baseLanguage(outputLanguage);
-  return judge(copyText, article, crossLanguage ? 1 : 2, !crossLanguage);
+  const result = judge(copyText, article, 1, !crossLanguage);
+  // Numbers confirm a match when shared ("200 MP", "2006") but are no proof of
+  // a mismatch: an id-like "fixture-10" or "top-10" says nothing.
+  const answerSize = [...distinctiveTokens(copyText)].filter(
+    (token) => !/^\p{N}+$/u.test(token),
+  ).length;
+  return answerSize < 2 ? { aligned: true, shared: result.shared } : result;
 }
 
-// A reviewer reason is written in the edition language whatever the source
-// language; two distinctive shared words are the bar (one word let "publica"
-// or "equipe" pass crossed answers on 2026-12-09).
+// Ignoring a review costs nothing (the analysis category stands), so the bar
+// is higher: two distinctive shared words (one word let "publica" or "equipe"
+// pass crossed reasons on 2026-12-09).
 export function reasonMatchesArticle(article, reason) {
   return judge(reason, article, 2, false);
 }

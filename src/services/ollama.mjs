@@ -324,11 +324,33 @@ function answerText(row) {
 export function resolveRowIds(rows, batch, outputLanguage = config.language) {
   const entries = rows.map((row) => {
     const localId = rowLocalId(row);
-    const article = batch[localId - 1];
+    const declared = batch[localId - 1];
     const text = answerText(row);
+    const scores = batch.map((article, index) => ({
+      id: index + 1,
+      shared: sharedTokens(text, article).length,
+    }));
+    const ranked = [...scores].sort((x, y) => y.shared - x.shared);
+    const [best, second] = ranked;
+    const declaredShared = scores[localId - 1]?.shared || 0;
+    // The row clearly describes another story: at least two words with it,
+    // more than with any other story, and two more than with the declared
+    // one (a shared "trailer" does not keep a Nicolas Cage answer on another
+    // trailer story).
+    const elsewhere =
+      declared &&
+      best &&
+      best.id !== localId &&
+      best.shared >= 2 &&
+      best.shared > (second?.shared || 0) &&
+      best.shared >= declaredShared + 2
+        ? best.id
+        : null;
     const aligned =
-      !article || copyMatchesArticle(article, text, outputLanguage).aligned;
-    return { row, localId, text, aligned, resolvedId: localId };
+      !declared ||
+      (!elsewhere &&
+        copyMatchesArticle(declared, text, outputLanguage).aligned);
+    return { row, localId, aligned, elsewhere, resolvedId: localId };
   });
   const claimed = new Set(
     entries
@@ -337,18 +359,9 @@ export function resolveRowIds(rows, batch, outputLanguage = config.language) {
   );
   for (const entry of entries) {
     if (entry.aligned) continue;
-    const scores = batch
-      .map((article, index) => ({
-        id: index + 1,
-        shared: sharedTokens(entry.text, article).length,
-      }))
-      .sort((a, b) => b.shared - a.shared);
-    const [best, second] = scores;
-    const unique =
-      best && best.shared >= 2 && best.shared > (second?.shared || 0);
-    if (unique && !claimed.has(best.id)) {
-      claimed.add(best.id);
-      entry.resolvedId = best.id;
+    if (entry.elsewhere && !claimed.has(entry.elsewhere)) {
+      claimed.add(entry.elsewhere);
+      entry.resolvedId = entry.elsewhere;
     } else entry.resolvedId = null;
   }
   return entries;
