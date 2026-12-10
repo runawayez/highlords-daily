@@ -125,14 +125,15 @@ test("independent semantic review sees content only, corrects anchored keep rows
                 action: "keep",
                 category: "entretenimento",
                 confidence: 0.96,
-                reason: "TV series, not a game.",
+                reason: "VisionQuest is a TV series on Disney+, not a game.",
               },
               {
                 id: 2,
                 action: "reject",
                 category: null,
                 confidence: 0.99,
-                reason: "Affiliate shopping promotion.",
+                reason:
+                  "Notebooks gamer em promoção na Amazon: oferta de afiliado.",
               },
             ],
           }),

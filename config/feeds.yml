@@ -80,6 +80,7 @@ feeds:
     strict_focus: true
   - name: Exame
     url: https://exame.com/feed/
+    language: pt-BR
     focus: [economia]
     strict_focus: true
   - name: Seu Dinheiro

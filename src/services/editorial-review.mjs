@@ -27,7 +27,7 @@ export async function requestItemReview(
   for (const item of items) {
     const { id, ...content } = item;
     const key = digest({
-      version: 2,
+      version: 3,
       model: config.ollamaModel,
       modelDigest: config.ollamaModelDigest || null,
       system,

@@ -7,6 +7,7 @@ import {
 import { categories, config, profile, publication } from "../src/config.mjs";
 import { itemsSchema } from "../src/services/ollama-client.mjs";
 import { requestItemReview } from "../src/services/editorial-review.mjs";
+import { reasonMatchesArticle } from "../src/editorial/answer-alignment.mjs";
 
 const validSlugs = new Set(categories.map((category) => category.slug));
 const taxonomy = categories
@@ -36,7 +37,9 @@ function normalizeReason(value) {
 
 function normalizeDecision(row) {
   const id = normalizeId(row?.id);
-  const action = ["keep", "reclassify", "reject"].includes(row?.action)
+  const action = ["keep", "reclassify", "reject", "unverified"].includes(
+    row?.action,
+  )
     ? row.action
     : "keep";
   const category = validSlugs.has(row?.category) ? row.category : null;
@@ -101,6 +104,15 @@ export function applySemanticReview(articles, rows = []) {
       });
     if (!decision) {
       stats.kept += 1;
+      output.push(article);
+      continue;
+    }
+
+    // The reviewer's reason described another story: its verdict is not about
+    // this one, so the analysis category stands.
+    if (decision.action === "unverified") {
+      stats.kept += 1;
+      stats.ignored += 1;
       output.push(article);
       continue;
     }
@@ -238,7 +250,7 @@ For EVERY supplied item return exactly one review row.
 - focus is a source hint, not a keyword rule.
 - Do not infer the topic from publisher specialization. Source constraints are applied separately by the application.
 - confidence is 0..1 and should reflect certainty in the audit decision.
-- reason must be short and factual.
+- reason must be short and factual, and must name the central people, companies, products or places of THAT item's title, so it can be checked against the item.
 - do not invent facts and do not reward clickbait.
 - Also provide storyType (major-development, report, service, analysis, community, preview, rumor, reaction), sport (football or other), geographicScope (local, national, international, unknown) and entities (up to 3 CENTRAL named companies, clubs or products; empty if none). These describe source content, never infer a place from the output language or publisher.
 - Smartphone design/leaks belong to Mobile/Gadgets, a personal compiler/framework project belongs to Development, and association football stays Football when that category exists.
@@ -247,11 +259,27 @@ For EVERY supplied item return exactly one review row.
 
 Return only valid JSON.`;
 
-async function reviewBatch(batch) {
-  const rows = await requestItemReview(reviewSystem, reviewPayload(batch), {
-    namespace: "semantic-review",
-    schema: reviewSchema(batch),
+// qwen3:4b attaches reviews to the wrong id (2026-12-09: the car-price story
+// got the review of a Netflix premiere and moved to Science). A row whose
+// reason shares no distinctive words with its story becomes "unverified":
+// neither a reclassification nor a rejection of a story it never described.
+export function alignReviewRows(batch, rows = []) {
+  return rows.map((row) => {
+    const article = batch.find((item) => Number(item.id) === Number(row?.id));
+    if (!article || reasonMatchesArticle(article, row?.reason).aligned)
+      return row;
+    return {
+      id: row.id,
+      action: "unverified",
+      category: null,
+      confidence: 0,
+      reason: typeof row.reason === "string" ? row.reason : "",
+    };
   });
+}
+
+export function resolveReviewRows(batch, modelRows = []) {
+  const rows = alignReviewRows(batch, modelRows);
   const approved = new Set(
     rows
       .filter(
@@ -265,7 +293,9 @@ async function reviewBatch(batch) {
   return batch.map(
     (article) =>
       rows.find(
-        (row) => row.id === Number(article.id) && approved.has(row.id),
+        (row) =>
+          row.id === Number(article.id) &&
+          (approved.has(row.id) || row.action === "unverified"),
       ) || {
         id: Number(article.id),
         action: "reject",
@@ -274,6 +304,14 @@ async function reviewBatch(batch) {
         reason: "No confident independent category decision.",
       },
   );
+}
+
+async function reviewBatch(batch) {
+  const rows = await requestItemReview(reviewSystem, reviewPayload(batch), {
+    namespace: "semantic-review",
+    schema: reviewSchema(batch),
+  });
+  return resolveReviewRows(batch, rows);
 }
 
 async function afterAnalyze(payload) {
