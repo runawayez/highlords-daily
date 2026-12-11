@@ -3,6 +3,7 @@ import {
   breakingFloor,
   isBreaking,
   remapToFocus,
+  clusterCoversCategory,
 } from "../editorial/breaking.mjs";
 import { editorialFamily } from "../editorial/balance.mjs";
 import { detectScoreScale } from "../editorial/score-scale.mjs";
@@ -465,6 +466,18 @@ export function parseBatch(parsed, batch) {
     }
 
     if (
+      article.strictFocus &&
+      Array.isArray(article.focus) &&
+      article.focus.length &&
+      !article.focus.includes(category) &&
+      isBreaking(article) &&
+      clusterCoversCategory(article, category)
+    ) {
+      decision(article, "analysis", "breaking-cluster-category-kept", {
+        category,
+        cluster: article.breaking.id,
+      });
+    } else if (
       article.strictFocus &&
       Array.isArray(article.focus) &&
       article.focus.length &&
@@ -1026,7 +1039,7 @@ export async function analyzeArticles(articles, onProgress = () => {}) {
   const pending = [];
   for (const article of articles) {
     const key = digest({
-      version: 8,
+      version: 9,
       breaking: article.breaking
         ? [article.breaking.level, article.breaking.publishers]
         : null,
