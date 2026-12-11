@@ -1,5 +1,8 @@
 import { decision as recordDecision } from "../src/editorial/audit.mjs";
-import { isBreaking } from "../src/editorial/breaking.mjs";
+import {
+  clusterCoversCategory,
+  isBreaking,
+} from "../src/editorial/breaking.mjs";
 import {
   hasSportsEvidence,
   isSportsCategory,
@@ -7,7 +10,10 @@ import {
 import { categories, config, profile, publication } from "../src/config.mjs";
 import { itemsSchema } from "../src/services/ollama-client.mjs";
 import { requestItemReview } from "../src/services/editorial-review.mjs";
-import { reasonMatchesArticle } from "../src/editorial/answer-alignment.mjs";
+import {
+  distinctiveTokens,
+  reasonMatchesArticle,
+} from "../src/editorial/answer-alignment.mjs";
 
 const validSlugs = new Set(categories.map((category) => category.slug));
 const taxonomy = categories
@@ -16,6 +22,14 @@ const taxonomy = categories
       `- ${category.slug}: ${category.name} — ${category.description}`,
   )
   .join("\n");
+
+// Words of category slugs and names: a reason saying "not Health" talks about
+// the taxonomy, so these never count as evidence about the story.
+const taxonomyWords = distinctiveTokens(
+  categories
+    .map((category) => `${category.slug.replace(/-/g, " ")} ${category.name}`)
+    .join(" "),
+);
 
 const RECLASSIFY_CONFIDENCE = 0.68;
 const REJECT_CONFIDENCE = 0.74;
@@ -79,6 +93,8 @@ function normalizeDecision(row) {
 
 function allowedByStrictFocus(article, category) {
   if (!article?.strictFocus) return true;
+  if (isBreaking(article) && clusterCoversCategory(article, category))
+    return true;
   const focus = Array.isArray(article.focus) ? article.focus : [];
   return focus.length === 0 || focus.includes(category);
 }
@@ -266,7 +282,10 @@ Return only valid JSON.`;
 export function alignReviewRows(batch, rows = []) {
   return rows.map((row) => {
     const article = batch.find((item) => Number(item.id) === Number(row?.id));
-    if (!article || reasonMatchesArticle(article, row?.reason).aligned)
+    if (
+      !article ||
+      reasonMatchesArticle(article, row?.reason, batch, taxonomyWords).aligned
+    )
       return row;
     return {
       id: row.id,

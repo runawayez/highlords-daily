@@ -6,8 +6,11 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   copyMatchesArticle,
+  distinctiveTokens,
   reasonMatchesArticle,
 } from "../src/editorial/answer-alignment.mjs";
+import { isSportsCategory } from "../src/editorial/sports-evidence.mjs";
+import { editorialFamily } from "../src/editorial/balance.mjs";
 import { parseBatch, resolveRowIds } from "../src/services/ollama.mjs";
 import {
   applySemanticReview,
@@ -283,4 +286,107 @@ test("topicKey parafraseado ou sem evidência não derruba a resposta da anális
     "pt-BR",
   );
   assert.equal(entry.resolvedId, 1);
+});
+
+// Regressões de 2026-12-10.
+test("grande notícia de fonte estrita mantém a categoria que o grupo cobre", () => {
+  const sports = categories.find((item) => isSportsCategory(item.slug)).slug;
+  const tech = categories.find(
+    (item) =>
+      !isSportsCategory(item.slug) && editorialFamily(item) !== "sports",
+  ).slug;
+  const preview = story(
+    1,
+    "São Paulo x Palmeiras: onde assistir, horário e escalações da semifinal do Paulistão Feminino",
+    "Nesta quinta-feira (10), São Paulo e Palmeiras se enfrentam no jogo de ida da semifinal do Campeonato Paulista Feminino. A bola rola às 19h no Brinco de Ouro da Princesa.",
+    {
+      source: "Olhar Digital",
+      focus: [tech],
+      strictFocus: true,
+      breaking: {
+        id: "breaking-2",
+        level: "notable",
+        publishers: 4,
+        families: ["sports", "technology"],
+      },
+    },
+  );
+  const parsed = parseBatch(
+    {
+      items: [
+        {
+          id: 1,
+          category: sports,
+          score: 7.5,
+          topicKey: "sao-paulo-palmeiras-semifinal",
+        },
+      ],
+    },
+    [preview],
+  );
+  assert.equal(parsed.classified[0].category, sports);
+
+  // Grupo sem a família da categoria: continua indo para a editoria da fonte.
+  const outside = {
+    ...preview,
+    breaking: { ...preview.breaking, families: ["technology"] },
+  };
+  const remapped = parseBatch(
+    {
+      items: [
+        {
+          id: 1,
+          category: sports,
+          score: 7.5,
+          topicKey: "sao-paulo-palmeiras-semifinal",
+        },
+      ],
+    },
+    [outside],
+  );
+  assert.equal(remapped.classified[0].category, tech);
+});
+
+test("justificativa com uma palavra da matéria vale se não combina melhor com outra", () => {
+  const hackers = story(
+    1,
+    "IA fortalece hackers, mas só 1 em cada 10 empresas a usa na defesa",
+    "A inteligência artificial está ampliando a capacidade dos hackers, mas as empresas ainda recorrem pouco aos modelos mais avançados para se defender.",
+  );
+  const covid = story(
+    2,
+    "Casos de covid ainda estão em alta no estado do Rio",
+    "O Panorama Covid mostra aumento na circulação da doença. De acordo com a Secretaria de Saúde do estado, esse foi o maior número verificado este ano.",
+  );
+  const saudeWords = distinctiveTokens("saude Saúde");
+  assert.equal(
+    reasonMatchesArticle(
+      hackers,
+      "O texto fala sobre IA fortalecendo hackers, mas não tem relação com saúde.",
+      [hackers, covid],
+      saudeWords,
+    ).aligned,
+    true,
+  );
+
+  // 2026-12-09: uma palavra solta ("publica") com a própria matéria, mas a
+  // justificativa descreve outra matéria do lote.
+  const emendas = story(
+    3,
+    "Na mira do ajuste fiscal, emendas já somam R$ 40,2 bilhões",
+    "As emendas parlamentares pagas pela administração pública já somam R$ 40,2 bilhões.",
+  );
+  const china = story(
+    4,
+    "China executa ex-funcionário público condenado por corrupção",
+    "A China executou um ex-funcionário público condenado por corrupção.",
+  );
+  assert.equal(
+    reasonMatchesArticle(
+      emendas,
+      "O texto aborda a execução de um ex-funcionário público condenado por corrupção na China.",
+      [emendas, china],
+    ).aligned,
+    false,
+  );
 });

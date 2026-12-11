@@ -107,6 +107,16 @@ export function remapToFocus(article, taxonomy) {
   return allowed[0] || null;
 }
 
+// A breaking story from a strict-focus source may still belong to another desk
+// the event spans (2026-12-10: Olhar Digital's São Paulo x Palmeiras preview,
+// in a cluster with sports outlets, was forced into Mobile & Gadgets). The
+// out-of-focus category is kept when its family is one the cluster covers.
+export function clusterCoversCategory(article, category) {
+  const families = article?.breaking?.families;
+  if (!category || !Array.isArray(families) || !families.length) return false;
+  return families.includes(editorialFamily({ category }));
+}
+
 function cluster(articles, options) {
   const tokens = articles.map(titleTokens);
   const documentFrequency = new Map();

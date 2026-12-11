@@ -19,6 +19,7 @@ const GENERIC = new Set(
   mencionando fala falando trata tratando aborda abordando destaca destacando
   principal central assunto artigo reportagem detalhes informacoes
   melhor enquadra classificacao classificado contexto tecnologia tecnologico
+  relacao relacionado relacionados
   brasil brasileiro brasileira brasileiros brasileiras governo pais anos
   about with from that this these those there their have will would which
   what when where into over after before more most also only story article
@@ -79,8 +80,16 @@ function baseLanguage(value) {
 // "tag") or written in another script than the source proves nothing either
 // way and is accepted. Otherwise it must share `required` words with the
 // source (or all its distinctive words, when it has fewer).
-function judge(answerText, article, required, comparableScripts) {
-  const answer = distinctiveTokens(answerText);
+function judge(
+  answerText,
+  article,
+  required,
+  comparableScripts,
+  ignore = new Set(),
+) {
+  const answer = new Set(
+    [...distinctiveTokens(answerText)].filter((token) => !ignore.has(token)),
+  );
   const source = sourceTokens(article);
   let answerSet = answer;
   let sourceSet = source;
@@ -118,8 +127,27 @@ export function copyMatchesArticle(article, copyText, outputLanguage) {
 }
 
 // Ignoring a review costs nothing (the analysis category stands), so the bar
-// is higher: two distinctive shared words (one word let "publica" or "equipe"
-// pass crossed reasons on 2026-12-09).
-export function reasonMatchesArticle(article, reason) {
-  return judge(reason, article, 2, false);
+// is higher: two distinctive shared words. One shared word is enough only when
+// no other story in the batch shares more: crossed reasons on 2026-12-09 kept
+// one stray word ("publica", "equipe") with their story but matched another
+// story strongly, while "IA fortalecendo hackers, não tem relação com saúde"
+// (2026-12-10) shares only "hackers" with its own story and nothing elsewhere.
+// Category names ("não tem relação com saúde") describe the taxonomy, not the
+// story, and are ignored: pass them as `taxonomyWords`.
+export function reasonMatchesArticle(
+  article,
+  reason,
+  others = [],
+  taxonomyWords = new Set(),
+) {
+  const result = judge(reason, article, 2, false, taxonomyWords);
+  if (result.aligned || result.shared.length < 1) return result;
+  const own = result.shared.length;
+  const elsewhere = others
+    .filter((other) => other && other !== article)
+    .some(
+      (other) =>
+        judge(reason, other, 2, false, taxonomyWords).shared.length > own,
+    );
+  return { ...result, aligned: !elsewhere };
 }
